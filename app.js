@@ -64,6 +64,11 @@ function renderForm(id) {
   const jf = window.JOTFORM && window.JOTFORM[id];
   if (jf) {
     $app.append(backRow());
+    if (!navigator.onLine) {
+      $app.append(el(`<div class="notice"><b>No signal.</b> ${esc(def.title)} is a Jotform form and needs internet to open.
+        It will load here as soon as you have signal again.</div>`));
+      return;
+    }
     $app.append(jotformFrame(jf, def.title));
     return;
   }
@@ -128,4 +133,19 @@ function route() {
   window.scrollTo(0, 0);
 }
 window.addEventListener("hashchange", route);
+
+// Offline: show a banner, and reload the open form when signal comes back.
+function netBanner() {
+  let b = document.getElementById("netbar");
+  if (navigator.onLine) { if (b) b.remove(); return; }
+  if (!b) { b = el(`<div id="netbar" class="netbar"><i class="fa-solid fa-wifi"></i> No signal - working offline</div>`); document.body.prepend(b); }
+}
+window.addEventListener("offline", netBanner);
+window.addEventListener("online", () => { netBanner(); if (location.hash.startsWith("#form/")) route(); });
+netBanner();
+
+// Keep LBTrack on the phone so it opens with no signal (and can be installed as an app).
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+}
 route();

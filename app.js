@@ -26,7 +26,7 @@ const fmtWhen = (ms) => ms ? new Date(ms).toLocaleString([], { month: "short", d
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const isAdmin = () => auth.currentUser && ADMINS.includes((auth.currentUser.email || "").toLowerCase());
 const DEVICE = (() => { try { let d = localStorage.getItem("lbt.device"); if (!d) { d = Math.random().toString(36).slice(2, 10); localStorage.setItem("lbt.device", d); } return d; } catch { return Math.random().toString(36).slice(2, 10); } })();
-const header = (extra = "") => `<div class="brand"><img src="lbco-logo.jpg" alt="LBCO Contracting Ltd."></div><h1>LBTrack</h1>${extra}`;
+const header = (extra = "") => `<header class="hero"><img class="logo" src="lbco-logo.png" alt="LBCO Contracting Ltd."><h1 class="wordmark"><span class="lb">LB</span><span class="tr">Track</span></h1><p class="tagline">Field Logs &amp; Force Account Tickets</p></header>${extra}`;
 
 // ---------- photos kept on the phone (IndexedDB) ----------
 const idb = () => new Promise((res, rej) => { const r = indexedDB.open("lbtrack", 1); r.onupgradeneeded = () => r.result.createObjectStore("photos"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });

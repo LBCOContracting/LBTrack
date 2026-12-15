@@ -1,16 +1,19 @@
 // LBTrack offline support: keeps the app (pages, styles, logo, icons, fonts) on the phone
 // so it opens with no signal. Bump VERSION whenever files change so phones pick up the update.
-const VERSION = "lbtrack-v1";
+const VERSION = "lbtrack-v2";
 const SHELL = [
-  "./", "index.html", "app.js", "forms.js", "styles.css", "manifest.json",
+  "./", "index.html", "app.js", "layout.js", "firebase-config.js", "styles.css", "manifest.json",
   "lbco-logo.jpg", "icon-192.png", "icon-512.png",
   "https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700&family=Raleway:wght@400;500&display=swap",
   "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css",
+  "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js",
+  "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js",
+  "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js",
 ];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) =>
-    Promise.all(SHELL.map((u) => c.add(new Request(u, { mode: u.startsWith("http") ? "no-cors" : "same-origin" })).catch(() => {})))
+    Promise.all(SHELL.map((u) => c.add(new Request(u, { mode: u.startsWith("http") ? "cors" : "same-origin" })).catch(() => {})))
   ).then(() => self.skipWaiting()));
 });
 
@@ -19,9 +22,10 @@ self.addEventListener("activate", (e) => {
     .then(() => self.clients.claim()));
 });
 
-// Only cache our own files, fonts and icons. Jotform pages are never cached (they need live data).
+// Only cache our own files, fonts, icons and the Firebase library. Database traffic is never cached here
+// (Firebase keeps its own offline copy of drafts and lists).
 const cacheable = (url) => url.origin === location.origin ||
-  /(^|\.)(fonts\.googleapis\.com|fonts\.gstatic\.com|cdnjs\.cloudflare\.com)$/.test(url.hostname);
+  /(^|\.)(fonts\.googleapis\.com|fonts\.gstatic\.com|cdnjs\.cloudflare\.com|www\.gstatic\.com)$/.test(url.hostname);
 
 self.addEventListener("fetch", (e) => {
   const req = e.request;

@@ -273,7 +273,7 @@ async function makePdf(d) {
   try { const logo = await blobToDataURL(await (await fetch("lbco-logo.png")).blob()); doc.addImage(logo, "PNG", M, 28, 150, 53); } catch {}
   doc.setFont("helvetica", "bold"); doc.setFontSize(20); doc.setTextColor(...BLUE); doc.text(F.title, W - M, 50, { align: "right" });
   doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(...GREY);
-  doc.text(`Sent ${new Date(d.sentMs || d.updatedMs).toLocaleString()}  ·  ${d.by || ""}`, W - M, 66, { align: "right" });
+  doc.text(`Sent ${new Date(d.sentMs || d.updatedMs).toLocaleString()}`, W - M, 66, { align: "right" });
   doc.text(draftTitle(d), W - M, 79, { align: "right" });
   doc.setDrawColor(...ORANGE); doc.setLineWidth(2.5); doc.line(M, 92, W - M, 92);
   let y = 106;

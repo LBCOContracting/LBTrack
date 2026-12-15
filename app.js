@@ -735,7 +735,7 @@ function renderProject(pid) {
     const show = q ? rows.filter((it, i) => it.unit || rows.slice(i + 1).some((x) => x.unit && x.no.startsWith(it.no + "."))) : rows;
     wrap.innerHTML = show.length ? `<table class="items"><thead><tr><th>Item</th><th>Description</th><th>Unit</th><th class="num">Qty</th></tr></thead><tbody>${show.map((it) =>
       it.unit ? `<tr><td>${esc(it.no)}</td><td>${esc(it.desc)}</td><td>${esc(it.unit)}</td><td class="num">${esc(it.qty)}</td></tr>`
-        : `<tr class="${it.no.includes(".") ? "subhd" : "hd"}"><td>${esc(it.no)}</td><td colspan="3">${esc(it.desc)}</td></tr>`).join("")}</tbody></table>`
+        : `<tr class="${/^[A-Z0-9]+$/.test(it.no) ? "hd" : "subhd"}"><td>${esc(it.no)}</td><td colspan="3">${esc(it.desc)}</td></tr>`).join("")}</tbody></table>`
       : `<p class="hint">${items.length ? "Nothing matches." : "No line items."}</p>`;
   };
   search.oninput = draw; draw();
@@ -771,20 +771,36 @@ async function pdfLines(buf) {
   }
   return lines;
 }
-const UNITS = "L\\.S\\.|l\\.m\\.|tonne|month|week|each|hrs|M2|m2|m²|M3|m3|m³|LS|lm|EA|VM|HR|hr|kg|ha|day|M|m|T|t|L";
+const UNITS = "L\\.S\\.|l\\.m\\.|tonne|Days?|Each|each|month|week|hrs|ea\\.|ea|m\\.|M2|m2|m²|M3|m3|m³|LS|lm|EA|VM|HR|hr|kg|ha|day|M|m|T|t|L";
+const MULTI = "L\\.S\\.|l\\.m\\.|tonne|Days?|Each|each|month|week|hrs|ea\\.|ea|M2|m2|m²|M3|m3|m³|LS|lm|EA|VM|HR|hr|kg|ha|day";
+const QTY = "[\\d,]+(?:\\.\\d+)?";
 function itemsFromLines(lines) {
-  const out = [];
+  const out = []; let letter = "", last = null, stop = false;
+  const tail = (t) => { let m;
+    if ((m = t.match(new RegExp(`^(.*?)\\s*(?:^|\\s)(${QTY})\\s+(${UNITS})$`)))) return { d: m[1], qty: m[2], unit: m[3] };
+    if ((m = t.match(new RegExp(`^(.*?)\\s*(?:^|\\s)(${UNITS})\\s+(${QTY})$`)))) return { d: m[1], qty: m[3], unit: m[2] };
+    if ((m = t.match(new RegExp(`^(.*?)\\s+(${MULTI})$`)))) return { d: m[1], qty: "", unit: m[2] };
+    return null; };
   for (const raw of lines) {
-    const line = raw.replace(/\s+/g, " ").trim();
-    let m = line.match(new RegExp(`^(\\d+(?:\\.\\d+)*)\\.?\\s+(.+?)\\s+(${UNITS})\\s+([\\d,]+(?:\\.\\d+)?)$`));
-    if (m) { out.push({ no: m[1], desc: m[2], unit: m[3], qty: m[4] }); continue; }
-    m = line.match(/^(\d+(?:\.\d+)*)\.?\s+([A-Za-z].*)$/);
-    if (m && !/^\d{4}\b/.test(line)) out.push({ no: m[1], desc: m[2], unit: "", qty: "" });
+    const line = raw.replace(/\s+/g, " ").trim(); let m;
+    if (!line || /^page \d+ of \d+$/i.test(line) || /^item\s+description/i.test(line) || /^\*/.test(line)) continue;
+    if (/^(glossary|abbreviation)\b/i.test(line)) { stop = true; continue; }
+    if ((m = line.match(/^SCHEDULE\s+["“]?([A-Z]{1,2})["”]?\s*[-–]\s*(.+)$/i))) { stop = false; letter = m[1].toUpperCase(); out.push(last = { no: letter, desc: `Schedule ${letter} - ${m[2].trim()}`, unit: "", qty: "", head: 1 }); continue; }
+    if (stop) continue;
+    if ((m = line.match(/^Part\s+(\d+)\b\s*(.*)$/i))) { out.push(last = { no: letter ? `${letter}.${m[1]}` : `P${m[1]}`, desc: `Part ${m[1]}${m[2] ? " - " + m[2].trim() : ""}`, unit: "", qty: "", head: 1 }); continue; }
+    if ((m = line.match(/^([A-Z]{1,2}\.\d+(?:\.\d+)*|\d+(?:\.\d+)*)\.?\s+(.+)$/)) && !/^\d{4}\b/.test(line)) {
+      const t = tail(m[2]); out.push(last = t ? { no: m[1], desc: t.d, unit: t.unit, qty: t.qty } : { no: m[1], desc: m[2], unit: "", qty: "" }); continue;
+    }
+    if (/^[A-Z]{1,3}-\d+\b/.test(line) && letter) { out.push(last = { no: "", desc: line, unit: "", qty: "", head: 1 }); continue; }
+    if (!last || last.head) continue;
+    const t = tail(line); // wrapped description and/or the quantity + unit on their own line
+    if (t) { if (t.d) last.desc += " " + t.d; if (!last.unit) { last.unit = t.unit; last.qty = t.qty; } }
+    else last.desc += " " + line;
   }
-  return out;
+  return out.map(({ head, ...i }) => i);
 }
-const itemsToText = (items) => items.map((i) => [i.no, i.desc, i.unit, i.qty].filter((x, k) => k < 2 || i.unit).join(" | ")).join("\n");
-const textToItems = (t) => t.split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((a) => a[0]).map(([no, desc = "", unit = "", qty = ""]) => ({ no, desc, unit, qty }));
+const itemsToText = (items) => items.map((i) => (i.unit ? [i.no, i.desc, i.unit, i.qty] : [i.no, i.desc]).join(" | ")).join("\n");
+const textToItems = (t) => t.split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((a) => a[0] || a[1]).map(([no, desc = "", unit = "", qty = ""]) => ({ no, desc, unit, qty }));
 function renderProjectEdit(pid) {
   view = "projedit"; if (!isAdmin()) { location.hash = "#items"; return; }
   shell("items");

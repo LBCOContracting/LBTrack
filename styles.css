@@ -100,13 +100,13 @@ details { background:#fff; border:1px solid #ddd; border-radius:4px; padding:8px
 details textarea { width:100%; margin:8px 0; font-family:monospace; font-size:.8rem; }
 .formactions .btn { flex: 2; } .formactions .btn.secondary { flex: 1; }
 
-/* ---- Header: LBCO logo + LBTrack wordmark ---- */
-.hero { text-align:center; margin: 6px auto 18px; max-width: 560px; }
-.hero .logo { display:block; width: 190px; max-width: 60%; height:auto; margin: 0 auto 10px; }
-.wordmark { font-family: "Open Sans", system-ui, sans-serif; font-weight: 800; font-size: 2.1rem; letter-spacing: -0.5px; line-height: 1; margin: 0; }
-.wordmark .lb { color: var(--lbco-blue); }
-.wordmark .tr { color: var(--lbco-orange); }
-.hero .tagline { margin: 8px 0 0; font-size: .78rem; letter-spacing: .12em; text-transform: uppercase; color: var(--lbco-grey); }
+/* ---- Header: LBTrack wordmark ----
+   lb-mark.png = the L, B and full swoosh from the LBCO logo; "Track" sits where C-O were, so the swoosh runs under it.
+   Everything is sized in em of .wordmark's font-size (= the mark's height). */
+.hero { text-align:center; margin: 14px auto 20px; }
+.wordmark { position:relative; display:inline-block; font-size: 80px; line-height: 1; margin: 0; padding-right: 1.62em; text-align:left; }
+.wordmark .lbmark { display:block; height: 1em; width: auto; }
+.wordmark .tr { position:absolute; left: 2.078em; top: -0.10em; font-family: "Open Sans", system-ui, sans-serif; font-weight: 800;
+  font-size: 0.835em; letter-spacing: -0.02em; line-height: 1; color: var(--lbco-orange); white-space: nowrap; }
 .hero::after { content:""; display:block; width: 64px; height: 4px; border-radius: 2px; margin: 12px auto 0; background: linear-gradient(90deg, var(--lbco-blue) 50%, var(--lbco-orange) 50%); }
-.hero + .sub { margin-top: 0; }
-@media (min-width: 700px) { .hero .logo { width: 220px; } .wordmark { font-size: 2.4rem; } }
+@media (min-width: 700px) { .wordmark { font-size: 96px; } }

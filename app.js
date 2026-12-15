@@ -238,8 +238,18 @@ function pdfSections(d) {
     const out = [];
     for (const it of s.items) {
       if (it.type === "row") {
-        const cells = it.qs.map((q) => fmtVal(q, v[q.id])); if (!cells.some(Boolean)) continue;
-        const cols = it.qs.map((q, i) => i === 0 ? q.l.replace(/\s*\d+\s*$/, "") : q.l.replace(/\s*\(not in list\)/i, ""));
+        // "Other - not in list" + a typed name: show the typed name in the main column, drop the extra column
+        const main = [], cells = [];
+        it.qs.forEach((q) => {
+          const val = fmtVal(q, v[q.id]);
+          if (/not in list/i.test(q.l)) {
+            if (val && cells.length) { const idx = cells.findIndex((c) => /^other/i.test(c)); if (idx >= 0) cells[idx] = val; else cells[cells.length - 1] = cells[cells.length - 1] ? `${cells[cells.length - 1]} (${val})` : val; }
+            return;
+          }
+          main.push(q); cells.push(val);
+        });
+        if (!cells.some(Boolean)) continue;
+        const cols = main.map((q) => q.l.replace(/\s*\d+\s*$/, ""));
         const last = out[out.length - 1];
         if (last && last.type === "table" && last.cols.join("|") === cols.join("|")) last.rows.push(cells);
         else out.push({ type: "table", cols, rows: [cells] });

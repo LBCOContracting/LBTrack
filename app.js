@@ -7,7 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  doc, setDoc, deleteDoc, collection, query, orderBy, onSnapshot, limit, runTransaction,
+  doc, setDoc, deleteDoc, collection, query, orderBy, onSnapshot, limit, runTransaction, getDocs,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, ALLOWED_DOMAIN, ADMINS } from "./firebase-config.js";
 import { FORMS } from "./layout.js";
@@ -137,7 +137,7 @@ function watchDrafts() {
     drafts = s.docs.map((d) => ({ id: d.id, ...d.data(), pending: d.metadata.hasPendingWrites }));
     draftsPending = s.metadata.hasPendingWrites;
     if (view === "home") renderHome();
-    processQueue(); prunePhotos();
+    processQueue(); prunePhotos(); shareSent();
   }, (e) => console.warn(e));
 }
 function saveDraft(d) {
@@ -151,10 +151,9 @@ function draftTitle(d) {
   return [site, date].filter(Boolean).join(" · ") || "Untitled " + F.title;
 }
 
-// ---------- home ----------
-let view = "home";
-function renderHome() {
-  view = "home";
+// ---------- page shell with tabs ----------
+const TABS = [["home", "", "fa-pen-to-square", "My Forms"], ["all", "#all", "fa-folder-open", "All Submitted"], ["items", "#items", "fa-list-ol", "Line Items"]];
+function shell(active) {
   const u = auth.currentUser;
   $app.innerHTML = header(`<p class="sub">Signed in as <b>${esc(u.displayName || u.email)}</b></p>`);
   const top = el(`<div class="toprow"></div>`);
@@ -162,6 +161,16 @@ function renderHome() {
   top.append(out);
   if (isAdmin()) { const a = el(`<button class="btn secondary">Admin: dropdown lists</button>`); a.onclick = () => (location.hash = "#admin"); top.append(a); }
   $app.append(top);
+  const nav = el(`<nav class="tabs"></nav>`);
+  for (const [k, h, ic, label] of TABS) nav.append(el(`<a href="${h || "#"}" class="${k === active ? "on" : ""}"><i class="fa-solid ${ic}"></i><span>${label}</span></a>`));
+  $app.append(nav);
+}
+
+// ---------- home ----------
+let view = "home";
+function renderHome() {
+  view = "home";
+  shell("home");
 
   const grid = el(`<div class="grid one"></div>`);
   const queued = drafts.filter((d) => ["queued", "sending", "error"].includes(d.status));
@@ -278,7 +287,8 @@ async function makePdf(d) {
   doc.setDrawColor(...ORANGE); doc.setLineWidth(2.5); doc.line(M, 92, W - M, 92);
   let y = 106;
   const need = (h) => { if (y + h > Hp - 50) { doc.addPage(); y = 50; } };
-  const photos = await photosGet(d.id).catch(() => []);
+  let photos = await photosGet(d.id).catch(() => []);
+  if (!photos.length && d.photoCount) photos = await getDocs(collection(db, "submitted", d.id, "photos")).then((s) => s.docs.sort((a, b) => a.id - b.id).map((x) => x.data())).catch(() => []);
   for (const s of pdfSections(d)) {
     need(40);
     doc.setFillColor(...BLUE); doc.rect(M, y, W - 2 * M, 18, "F");
@@ -301,7 +311,7 @@ async function makePdf(d) {
         need(30); doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(...GREY); doc.text(`${it.label} (${photos.length})`, M, y + 9); y += 16;
         let x = M; const box = 160;
         for (const ph of photos) {
-          const src = await blobToDataURL(ph.blob); const [iw, ih] = await imgSize(src); const sc = Math.min(box / iw, box / ih); const w = iw * sc, h = ih * sc;
+          const src = ph.src || await blobToDataURL(ph.blob); const [iw, ih] = await imgSize(src); const sc = Math.min(box / iw, box / ih); const w = iw * sc, h = ih * sc;
           if (x + w > W - M) { x = M; y += box + 8; } need(box + 8);
           try { doc.addImage(src, "JPEG", x, y, w, h); } catch {} x += box + 8;
         }
@@ -375,7 +385,7 @@ function changed(qid, value) {
   if (!stillEditable()) return;
   cur.d.data[qid] = value;
   applyRules();
-  clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveDraft(cur.d); setStatus(); }, 800);
+  clearTimeout(saveTimer); const sid = cur.d.id; saveTimer = setTimeout(() => { if (cur && cur.d.id === sid && stillEditable()) saveDraft(cur.d); setStatus(); }, 800);
   setStatus("Saving…");
 }
 function setStatus(text) {
@@ -605,6 +615,220 @@ function processQueue() {
 }
 window.addEventListener("online", processQueue);
 
+
+// ---------- shared copy of every sent form (All Submitted tab) ----------
+const sharing = new Set();
+async function photoForShare(blob) {
+  const bmp = await createImageBitmap(blob); let max = 1100, q = 0.65, out = "";
+  for (let i = 0; i < 4; i++) {
+    const s = Math.min(1, max / Math.max(bmp.width, bmp.height)); const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s); c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    out = c.toDataURL("image/jpeg", q); if (out.length < 700000) return out; max *= 0.75; q -= 0.1;
+  }
+  return out;
+}
+async function shareSent() {
+  const u = auth.currentUser; if (!u || !navigator.onLine) return;
+  for (const d of drafts.filter((x) => x.status === "sent" && !x.shared && !x.pending)) {
+    if (sharing.has(d.id)) continue; sharing.add(d.id);
+    try {
+      const photos = await photosGet(d.id).catch(() => []); const small = [];
+      for (const p of photos) { try { small.push(await photoForShare(p.blob)); } catch {} }
+      const copy = JSON.parse(JSON.stringify({ id: d.id, form: d.form, data: d.data || {}, visible: d.visible || null, uid: u.uid, by: d.by || u.email,
+        byName: u.displayName || "", sentMs: d.sentMs || d.updatedMs || Date.now(), createdMs: d.createdMs || null, photoCount: small.length }));
+      await setDoc(doc(db, "submitted", d.id), copy);
+      for (let i = 0; i < small.length; i++) await setDoc(doc(db, "submitted", d.id, "photos", String(i)), { src: small[i] });
+      await setDoc(draftRef(d.id), { shared: true }, { merge: true });
+    } catch (e) { console.warn("share failed", e); }
+    finally { sharing.delete(d.id); }
+  }
+}
+let allSub = null, allErr = "", allUnsub = null; const allFilter = { form: "all", q: "" };
+function watchAll() {
+  if (allUnsub) return;
+  allUnsub = onSnapshot(query(collection(db, "submitted"), orderBy("sentMs", "desc"), limit(500)), (s) => {
+    allSub = s.docs.map((x) => ({ id: x.id, ...x.data(), status: "sent" })); allErr = ""; if (view === "all") renderAllList();
+  }, (e) => { allErr = e.message; if (view === "all") renderAllList(); });
+}
+function renderAll() {
+  view = "all"; shell("all");
+  const p = el(`<section class="panel"><h2><i class="fa-solid fa-folder-open"></i> All Submitted Forms</h2>
+    <p class="hint">Every Field Log and Force Account Ticket sent by any LBCO foreman. Tap PDF to open one.</p>
+    <div class="seg"><button data-f="all">All</button>${Object.keys(FORMS).map((k) => `<button data-f="${k}">${esc(FORMS[k].title)}s</button>`).join("")}</div>
+    <input class="search" type="search" placeholder="Search site, date, foreman…" value="${esc(allFilter.q)}">
+    <div class="alllist"></div></section>`);
+  p.querySelectorAll(".seg button").forEach((b) => { b.classList.toggle("on", b.dataset.f === allFilter.form); b.onclick = () => { allFilter.form = b.dataset.f; p.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b)); renderAllList(); }; });
+  p.querySelector(".search").oninput = (e) => { allFilter.q = e.target.value; renderAllList(); };
+  $app.append(p); renderAllList();
+}
+function renderAllList() {
+  const box = document.querySelector(".alllist"); if (!box) return; box.innerHTML = "";
+  if (allErr) { box.append(el(`<p class="hint">Could not load submitted forms: ${esc(allErr)}</p>`)); return; }
+  if (!allSub) { box.append(el(`<p class="hint">Loading…</p>`)); return; }
+  const q = allFilter.q.trim().toLowerCase();
+  const list = allSub.filter((d) => FORMS[d.form] && (allFilter.form === "all" || d.form === allFilter.form))
+    .filter((d) => !q || `${draftTitle(d)} ${d.byName || ""} ${FORMS[d.form].title}`.toLowerCase().includes(q));
+  if (!list.length) { box.append(el(`<p class="hint">${allSub.length ? "Nothing matches." : "No forms have been sent yet."}</p>`)); return; }
+  let shown = 0;
+  const add = (d) => {
+    const row = el(`<div class="draft"><div class="dinfo"><span>${esc(draftTitle(d))}</span><small>${esc(FORMS[d.form].title)} · ${esc(d.byName || "")} · ${esc(fmtWhen(d.sentMs))}</small></div></div>`);
+    const pdf = el(`<button class="btn small"><i class="fa-solid fa-file-pdf"></i> PDF</button>`); pdf.onclick = () => openPdf(d, pdf); row.append(pdf);
+    if (isAdmin()) {
+      const del = el(`<button class="btn small danger" title="Remove from All Submitted"><i class="fa-solid fa-trash"></i></button>`);
+      del.onclick = async () => { if (!confirm("Remove this form from All Submitted for everyone? It stays in Jotform and on the foreman's own list.")) return;
+        for (let i = 0; i < (d.photoCount || 0); i++) deleteDoc(doc(db, "submitted", d.id, "photos", String(i))).catch(() => {});
+        deleteDoc(doc(db, "submitted", d.id)).catch((e) => alert("Could not remove: " + e.message)); };
+      row.append(del);
+    }
+    box.append(row);
+  };
+  const page = () => { list.slice(shown, shown + 30).forEach(add); shown = Math.min(list.length, shown + 30);
+    if (shown < list.length) { const more = el(`<button class="btn secondary small">Show more (${list.length - shown})</button>`); more.onclick = () => { more.remove(); page(); }; box.append(more); } };
+  box.append(el(`<p class="hint">${list.length} form${list.length === 1 ? "" : "s"}</p>`)); page();
+}
+
+// ---------- project line items (Line Items tab) ----------
+let projects = null, projErr = "", projUnsub = null;
+function watchProjects() {
+  if (projUnsub) return;
+  projUnsub = onSnapshot(query(collection(db, "projects"), orderBy("name")), (s) => {
+    projects = s.docs.map((x) => ({ id: x.id, ...x.data() })); projErr = "";
+    if (view === "items") renderItems(); else if ((view === "project" && !document.activeElement?.matches("input")) || (view === "projedit" && !document.querySelector(".pname"))) route();
+  }, (e) => { projErr = e.message; if (view === "items") renderItems(); });
+}
+function renderItems() {
+  view = "items"; shell("items");
+  const p = el(`<section class="panel"><h2><i class="fa-solid fa-list-ol"></i> Project Line Items</h2><p class="hint">Line items and schedule documents for each project.</p></section>`);
+  if (isAdmin()) { const a = el(`<button class="btn"><i class="fa-solid fa-plus"></i> Add project</button>`); a.onclick = () => (location.hash = "#items-edit/new"); p.append(a); }
+  if (projErr) p.append(el(`<p class="hint">Could not load projects: ${esc(projErr)}</p>`));
+  else if (!projects) p.append(el(`<p class="hint">Loading…</p>`));
+  else if (!projects.length) p.append(el(`<p class="hint">No projects yet.</p>`));
+  else projects.forEach((pr) => {
+    const n = (pr.items || []).filter((i) => i.unit).length;
+    const row = el(`<div class="draft"><div class="dinfo"><span>${esc(pr.name)}</span><small>${n} line item${n === 1 ? "" : "s"}${pr.pdfName ? " · PDF attached" : ""}</small></div></div>`);
+    const o = el(`<button class="btn small">Open</button>`); o.onclick = () => (location.hash = `#items/${pr.id}`); row.append(o); p.append(row);
+  });
+  $app.append(p);
+}
+function renderProject(pid) {
+  view = "project"; shell("items");
+  const pr = (projects || []).find((x) => x.id === pid);
+  const back = el(`<button class="btn secondary small"><i class="fa-solid fa-arrow-left"></i> All projects</button>`); back.onclick = () => (location.hash = "#items"); $app.append(back);
+  if (!pr) { $app.append(el(`<div class="notice">${projects ? "Project not found." : "Loading…"}</div>`)); return; }
+  const p = el(`<section class="panel"><h2>${esc(pr.name)}</h2></section>`);
+  const bar = el(`<div class="toprow"></div>`);
+  if (pr.pdfName) { const b = el(`<button class="btn small"><i class="fa-solid fa-file-pdf"></i> Open PDF</button>`); b.onclick = () => openProjectPdf(pr, b); bar.append(b); }
+  if (isAdmin()) {
+    const e = el(`<button class="btn secondary small"><i class="fa-solid fa-pen"></i> Edit</button>`); e.onclick = () => (location.hash = `#items-edit/${pr.id}`); bar.append(e);
+    const del = el(`<button class="btn small danger"><i class="fa-solid fa-trash"></i> Delete</button>`);
+    del.onclick = async () => { if (!confirm(`Delete ${pr.name} and its PDF for everyone?`)) return;
+      for (let i = 0; i < (pr.pdfParts || 0); i++) deleteDoc(doc(db, "projects", pr.id, "files", "p" + i)).catch(() => {});
+      deleteDoc(doc(db, "projects", pr.id)); location.hash = "#items"; };
+    bar.append(del);
+  }
+  p.append(bar);
+  const search = el(`<input class="search" type="search" placeholder="Search line items…">`); p.append(search);
+  const wrap = el(`<div class="itemswrap"></div>`); p.append(wrap);
+  const draw = () => {
+    const q = search.value.trim().toLowerCase(); const items = pr.items || [];
+    const rows = items.filter((it) => !q || `${it.no} ${it.desc}`.toLowerCase().includes(q) || !it.unit);
+    const show = q ? rows.filter((it, i) => it.unit || rows.slice(i + 1).some((x) => x.unit && x.no.startsWith(it.no + "."))) : rows;
+    wrap.innerHTML = show.length ? `<table class="items"><thead><tr><th>Item</th><th>Description</th><th>Unit</th><th class="num">Qty</th></tr></thead><tbody>${show.map((it) =>
+      it.unit ? `<tr><td>${esc(it.no)}</td><td>${esc(it.desc)}</td><td>${esc(it.unit)}</td><td class="num">${esc(it.qty)}</td></tr>`
+        : `<tr class="${it.no.includes(".") ? "subhd" : "hd"}"><td>${esc(it.no)}</td><td colspan="3">${esc(it.desc)}</td></tr>`).join("")}</tbody></table>`
+      : `<p class="hint">${items.length ? "Nothing matches." : "No line items."}</p>`;
+  };
+  search.oninput = draw; draw();
+  if (pr.updatedMs) p.append(el(`<p class="hint">Updated ${esc(fmtWhen(pr.updatedMs))}</p>`));
+  $app.append(p);
+}
+const b64ToBlob = (b64, type) => { const s = atob(b64); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return new Blob([u], { type }); };
+async function openProjectPdf(pr, btn) {
+  const label = btn.innerHTML; btn.disabled = true; btn.textContent = "Opening…"; const win = window.open("", "_blank");
+  try {
+    const s = await getDocs(collection(db, "projects", pr.id, "files"));
+    const parts = s.docs.filter((x) => /^p\d+$/.test(x.id)).sort((a, b) => a.id.slice(1) - b.id.slice(1)).slice(0, pr.pdfParts || 99).map((x) => x.data().b64);
+    if (!parts.length) throw new Error(navigator.onLine ? "The PDF is missing." : "Open it once with signal and it will then work offline.");
+    const url = URL.createObjectURL(b64ToBlob(parts.join(""), "application/pdf"));
+    if (win) win.location = url; else { const a = document.createElement("a"); a.href = url; a.download = pr.pdfName || "line-items.pdf"; a.click(); }
+  } catch (e) { if (win) win.close(); alert("Could not open the PDF: " + e.message); }
+  finally { btn.disabled = false; btn.innerHTML = label; }
+}
+// Read the text lines of a PDF (pdf.js) so the line items can be filled in for the admin.
+async function pdfLines(buf) {
+  await loadScript("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js");
+  const lib = window.pdfjsLib; lib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  const pdf = await lib.getDocument({ data: buf }).promise; const lines = [];
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const tc = await (await pdf.getPage(n)).getTextContent(); const rows = [];
+    for (const it of tc.items) { if (!it.str.trim()) continue; const y = it.transform[5], x = it.transform[4];
+      let r = rows.find((r) => Math.abs(r.y - y) < 4.5); if (!r) rows.push(r = { y, parts: [] }); r.parts.push([x, it.str.trim(), x + (it.width || 0)]); }
+    rows.sort((a, b) => b.y - a.y).forEach((r) => {
+      let txt = "", end = -1e9; // a superscript right after a letter (M³) is joined without a space
+      for (const [x, t, e] of r.parts.sort((a, b) => a[0] - b[0])) { txt += txt && !(/^[23]$/.test(t) && /[A-Za-z]$/.test(txt) && x - end < 1.5) ? " " + t : t; end = e; }
+      lines.push(txt);
+    });
+  }
+  return lines;
+}
+const UNITS = "L\\.S\\.|l\\.m\\.|tonne|month|week|each|hrs|M2|m2|m²|M3|m3|m³|LS|lm|EA|VM|HR|hr|kg|ha|day|M|m|T|t|L";
+function itemsFromLines(lines) {
+  const out = [];
+  for (const raw of lines) {
+    const line = raw.replace(/\s+/g, " ").trim();
+    let m = line.match(new RegExp(`^(\\d+(?:\\.\\d+)*)\\.?\\s+(.+?)\\s+(${UNITS})\\s+([\\d,]+(?:\\.\\d+)?)$`));
+    if (m) { out.push({ no: m[1], desc: m[2], unit: m[3], qty: m[4] }); continue; }
+    m = line.match(/^(\d+(?:\.\d+)*)\.?\s+([A-Za-z].*)$/);
+    if (m && !/^\d{4}\b/.test(line)) out.push({ no: m[1], desc: m[2], unit: "", qty: "" });
+  }
+  return out;
+}
+const itemsToText = (items) => items.map((i) => [i.no, i.desc, i.unit, i.qty].filter((x, k) => k < 2 || i.unit).join(" | ")).join("\n");
+const textToItems = (t) => t.split("\n").map((l) => l.split("|").map((x) => x.trim())).filter((a) => a[0]).map(([no, desc = "", unit = "", qty = ""]) => ({ no, desc, unit, qty }));
+function renderProjectEdit(pid) {
+  view = "projedit"; if (!isAdmin()) { location.hash = "#items"; return; }
+  shell("items");
+  const pr = pid === "new" ? null : (projects || []).find((x) => x.id === pid);
+  if (pid !== "new" && !pr) { $app.append(el(`<div class="notice">${projects ? "Project not found." : "Loading…"}</div>`)); return; }
+  let pdfB64 = null, pdfName = pr?.pdfName || "";
+  const p = el(`<section class="panel lbform"><h2>${pr ? "Edit project" : "Add project"}</h2>
+    <label class="ql">Project name</label><input class="pname" placeholder="e.g. UG-805 Pine Creek Sludge Forcemain" value="${esc(pr?.name || "")}">
+    <label class="ql">Line items PDF</label><input class="pfile" type="file" accept="application/pdf"><p class="hint pinfo">${pdfName ? "Current: " + esc(pdfName) : "Optional. Picking a PDF fills in the line items below."}</p>
+    <label class="ql">Line items - one per line: Item | Description | Unit | Qty (headings: Item | Title)</label>
+    <textarea class="pitems" rows="16">${esc(itemsToText(pr?.items || []))}</textarea>
+    <div class="toprow"><button class="btn save">Save project</button><button class="btn secondary cancel">Cancel</button></div></section>`);
+  const info = p.querySelector(".pinfo"), ta = p.querySelector(".pitems");
+  p.querySelector(".pfile").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    if (f.size > 5 * 1024 * 1024) { info.textContent = "That PDF is over 5 MB - please use a smaller file."; e.target.value = ""; return; }
+    const buf = await f.arrayBuffer(); pdfName = f.name;
+    pdfB64 = btoa(Array.from(new Uint8Array(buf), (c) => String.fromCharCode(c)).join(""));
+    if (!p.querySelector(".pname").value.trim()) p.querySelector(".pname").value = f.name.replace(/\.pdf$/i, "").replace(/^[0-9a-f]{6,}-/i, "").replace(/^([A-Za-z]{1,4})[ _-]?(\d{2,5})[ _-]+/, "$1-$2 ").replace(/_/g, " ").replace(/(\S)-(?=[A-Za-z])/g, "$1 ").trim();
+    info.textContent = "Reading line items from the PDF…";
+    try { const items = itemsFromLines(await pdfLines(buf.slice(0)));
+      if (items.length) { ta.value = itemsToText(items); info.textContent = `${f.name} - found ${items.filter((i) => i.unit).length} line items. Check them below.`; }
+      else info.textContent = `${f.name} - couldn't read line items from it; type them below or save the PDF only.`;
+    } catch (err) { info.textContent = `${f.name} - couldn't read it automatically (${err.message}). Type the items below.`; }
+  };
+  p.querySelector(".cancel").onclick = () => (location.hash = pr ? `#items/${pr.id}` : "#items");
+  p.querySelector(".save").onclick = async (ev) => {
+    const name = p.querySelector(".pname").value.trim(); if (!name) return alert("Enter a project name.");
+    const btn = ev.target; btn.disabled = true; btn.textContent = "Saving…";
+    try {
+      const id = pr?.id || newId(); const data = { name, items: textToItems(ta.value), updatedMs: Date.now(), by: auth.currentUser.email, pdfName: pdfName || "", pdfParts: pr?.pdfParts || 0 };
+      if (pdfB64) {
+        const CH = 700000; const parts = []; for (let i = 0; i < pdfB64.length; i += CH) parts.push(pdfB64.slice(i, i + CH));
+        for (let i = 0; i < parts.length; i++) await setDoc(doc(db, "projects", id, "files", "p" + i), { b64: parts[i] });
+        for (let i = parts.length; i < (pr?.pdfParts || 0); i++) await deleteDoc(doc(db, "projects", id, "files", "p" + i)).catch(() => {});
+        data.pdfParts = parts.length;
+      }
+      await setDoc(doc(db, "projects", id), data);
+      location.hash = `#items/${id}`;
+    } catch (e) { alert("Could not save: " + e.message); btn.disabled = false; btn.textContent = "Save project"; }
+  };
+  $app.append(p);
+}
+
 // ---------- admin: edit dropdown lists ----------
 function renderAdmin() {
   view = "admin";
@@ -634,12 +858,16 @@ function route() {
   const h = location.hash.slice(1);
   if (h.startsWith("d/")) renderForm(h.slice(2));
   else if (h === "admin") renderAdmin();
+  else if (h === "all") renderAll();
+  else if (h === "items") renderItems();
+  else if (h.startsWith("items/")) renderProject(h.slice(6));
+  else if (h.startsWith("items-edit/")) renderProjectEdit(h.slice(11));
   else renderHome();
 }
 window.addEventListener("hashchange", () => { if (view === "form") flush(); route(); });
-function start(user) { watchLists(); watchDrafts(); route(); }
+function start(user) { watchLists(); watchDrafts(); watchAll(); watchProjects(); route(); }
 onAuthStateChanged(auth, (user) => {
-  if (!user) { if (draftsUnsub) draftsUnsub(); listUnsubs.forEach((u) => u()); drafts = []; authMode = "signin"; renderAuth(); return; }
+  if (!user) { if (draftsUnsub) draftsUnsub(); listUnsubs.forEach((u) => u()); drafts = []; [allUnsub, projUnsub].forEach((f) => f && f()); allUnsub = projUnsub = null; allSub = projects = null; authMode = "signin"; renderAuth(); return; }
   if (!user.emailVerified) return renderVerify(user);
   start(user);
 });

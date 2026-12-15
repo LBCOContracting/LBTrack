@@ -14,6 +14,27 @@ service cloud.firestore {
     match /users/{uid}/drafts/{draftId} {
       allow read, write: if isLbco() && request.auth.uid == uid;
     }
+    // Copy of every sent form, so every LBCO user can open it as a PDF.
+    // Only the foreman who sent it can create it; the sender or an admin can remove it.
+    match /submitted/{id} {
+      allow read: if isLbco();
+      allow create: if isLbco() && request.resource.data.uid == request.auth.uid;
+      allow update: if isLbco() && resource.data.uid == request.auth.uid && request.resource.data.uid == request.auth.uid;
+      allow delete: if isAdmin() || (isLbco() && resource.data.uid == request.auth.uid);
+      match /photos/{n} {
+        allow read: if isLbco();
+        allow write: if isAdmin() || (isLbco() && get(/databases/$(database)/documents/submitted/$(id)).data.uid == request.auth.uid);
+      }
+    }
+    // Project line items and their PDFs: every LBCO user can read, only admins can change.
+    match /projects/{pid} {
+      allow read: if isLbco();
+      allow write: if isAdmin();
+      match /files/{f} {
+        allow read: if isLbco();
+        allow write: if isAdmin();
+      }
+    }
     // Dropdown lists: every LBCO foreman can read, only admins can change.
     match /lists/{formKey} {
       allow read: if isLbco();

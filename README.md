@@ -1,4 +1,4 @@
-# LbTrack
+# LBTrack
 
 LBCO Contracting field tracking site (static, no build step). Hosted on GitHub Pages.
 

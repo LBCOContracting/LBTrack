@@ -1,4 +1,4 @@
-// Form definitions for LbTrack (LBCO field tracking).
+// Form definitions for LBTrack (LBCO field tracking).
 // Field types: text, textarea, date, time, select, yesno, checklist, number, signature
 const base = [
   { id: "date", label: "Date", type: "date", auto: "today" },

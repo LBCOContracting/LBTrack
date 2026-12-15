@@ -1,4 +1,4 @@
-// LbTrack - LBCO field tracking.
+// LBTrack - LBCO field tracking.
 // Data is stored in this browser (localStorage). Swap the storage functions for a real backend later.
 const $app = document.getElementById("app");
 const store = {
@@ -12,7 +12,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const today = () => new Date().toISOString().slice(0, 10);
 
 function header() {
-  return `<div class="brand"><img src="lbco-logo.jpg" alt="LBCO Contracting Ltd."></div><h1>LbTrack</h1>`;
+  return `<div class="brand"><img src="lbco-logo.jpg" alt="LBCO Contracting Ltd."></div><h1>LBTrack</h1>`;
 }
 
 function home() {

@@ -7,7 +7,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  doc, setDoc, deleteDoc, collection, query, orderBy, onSnapshot, limit,
+  doc, setDoc, deleteDoc, collection, query, orderBy, onSnapshot, limit, runTransaction,
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { firebaseConfig, ALLOWED_DOMAIN, ADMINS } from "./firebase-config.js";
 import { FORMS } from "./layout.js";
@@ -25,6 +25,7 @@ const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.g
 const fmtWhen = (ms) => ms ? new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const isAdmin = () => auth.currentUser && ADMINS.includes((auth.currentUser.email || "").toLowerCase());
+const DEVICE = (() => { try { let d = localStorage.getItem("lbt.device"); if (!d) { d = Math.random().toString(36).slice(2, 10); localStorage.setItem("lbt.device", d); } return d; } catch { return Math.random().toString(36).slice(2, 10); } })();
 const header = (extra = "") => `<div class="brand"><img src="lbco-logo.jpg" alt="LBCO Contracting Ltd."></div><h1>LBTrack</h1>${extra}`;
 
 // ---------- photos kept on the phone (IndexedDB) ----------
@@ -157,7 +158,7 @@ function renderHome() {
   grid.append(newp);
 
   const mine = drafts.filter((d) => d.status === "draft" || !d.status);
-  const queued = drafts.filter((d) => d.status === "queued" || d.status === "error");
+  const queued = drafts.filter((d) => ["queued", "sending", "error"].includes(d.status));
   const sent = drafts.filter((d) => d.status === "sent").slice(0, 15);
   grid.append(listPanel("My drafts", mine, "No drafts yet. Anything you start is saved here automatically.", true));
   if (queued.length) grid.append(listPanel("Waiting to send", queued, "", false, "Sends automatically when you have signal."));
@@ -220,7 +221,13 @@ function applyRules() {
   document.querySelectorAll(".qrow").forEach((r) => r.classList.toggle("hide", ![...r.children].some((c) => !c.classList.contains("hide"))));
 }
 let saveTimer = null;
+function stillEditable() {
+  const latest = drafts.find((x) => x.id === cur.d.id);
+  if (latest && latest.status && latest.status !== "draft") { alert("This form was already sent from another phone or browser."); cur = null; location.hash = ""; return false; }
+  return true;
+}
 function changed(qid, value) {
+  if (!stillEditable()) return;
   cur.d.data[qid] = value;
   applyRules();
   clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveDraft(cur.d); setStatus(); }, 800);
@@ -314,7 +321,7 @@ function renderForm(id) {
   const d = drafts.find((x) => x.id === id);
   if (!d) { $app.innerHTML = header(`<div class="notice">Loading…</div>`); return; }
   view = "form";
-  const F = FORMS[d.form]; const readOnly = d.status === "sent" || d.status === "queued";
+  const F = FORMS[d.form]; const readOnly = d.status !== "draft" && !!d.status;
   cur = { d: JSON.parse(JSON.stringify(d)), F, els: {}, vis: {}, req: {} };
   delete cur.d.pending;
   $app.innerHTML = "";
@@ -356,7 +363,7 @@ function renderForm(id) {
   applyRules(); setStatus();
   window.scrollTo(0, 0);
 }
-function flush() { if (cur && cur.d.status === "draft") { clearTimeout(saveTimer); saveDraft(cur.d); } }
+function flush() { if (cur && cur.d.status === "draft") { clearTimeout(saveTimer); const latest = drafts.find((x) => x.id === cur.d.id); if (!latest || !latest.status || latest.status === "draft") saveDraft(cur.d); } }
 
 function missingFields() {
   const miss = [];
@@ -412,21 +419,42 @@ function buildFormData(d, photos) {
   return fd;
 }
 let sending = new Set();
-async function sendOne(d) {
-  if (sending.has(d.id)) return; sending.add(d.id);
+// Only one phone/browser may send a form: claim it in the database first (a transaction),
+// so a form that's open on several devices is never sent twice.
+async function claim(id) {
   try {
+    return await runTransaction(db, async (tx) => {
+      const ref = draftRef(id); const snap = await tx.get(ref);
+      if (!snap.exists()) return null;
+      const v = snap.data(); const now = Date.now();
+      const stuck = v.status === "sending" && now - (v.claimMs || 0) > 3 * 60 * 1000;
+      const retry = v.status === "error" && now - (v.errorMs || 0) > 60 * 1000;
+      if (v.status !== "queued" && !stuck && !retry) return null;
+      tx.update(ref, { status: "sending", claim: DEVICE, claimMs: now });
+      return { ...v, id };
+    });
+  } catch (e) { console.warn("claim failed", e); return null; }
+}
+async function sendOne(d0) {
+  if (sending.has(d0.id)) return; sending.add(d0.id);
+  try {
+    const d = await claim(d0.id);
+    if (!d) return; // already sent, or another device is sending it
     const F = FORMS[d.form]; const photos = await photosGet(d.id);
-    await fetch(`https://submit.jotform.com/submit/${F.formId}`, { method: "POST", body: buildFormData(d, photos), mode: "no-cors" });
-    const done = { ...d, status: "sent", sentMs: Date.now() }; delete done.pending;
-    saveDraft(done); await photosSet(d.id, []);
-  } catch (e) {
-    console.warn("send failed", e);
-    if (navigator.onLine) { const bad = { ...d, status: "error", error: String(e.message || e) }; delete bad.pending; saveDraft(bad); }
-  } finally { sending.delete(d.id); }
+    try {
+      await fetch(`https://submit.jotform.com/submit/${F.formId}`, { method: "POST", body: buildFormData(d, photos), mode: "no-cors" });
+      await setDoc(draftRef(d.id), { status: "sent", sentMs: Date.now(), updatedMs: Date.now() }, { merge: true });
+      await photosSet(d.id, []);
+    } catch (e) {
+      console.warn("send failed", e);
+      await setDoc(draftRef(d.id), { status: "error", error: String(e.message || e), errorMs: Date.now() }, { merge: true }).catch(() => {});
+      setTimeout(processQueue, 65 * 1000);
+    }
+  } finally { sending.delete(d0.id); }
 }
 function processQueue() {
   if (!navigator.onLine || !auth.currentUser) return;
-  drafts.filter((d) => d.status === "queued" || d.status === "error").forEach((d) => sendOne(d));
+  drafts.filter((d) => ["queued", "error", "sending"].includes(d.status) && !d.pending).forEach((d) => sendOne(d));
 }
 window.addEventListener("online", processQueue);
 

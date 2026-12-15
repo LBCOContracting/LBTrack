@@ -1,6 +1,6 @@
 // LBTrack offline support: keeps the app (pages, styles, logo, icons, fonts) on the phone
 // so it opens with no signal. Bump VERSION whenever files change so phones pick up the update.
-const VERSION = "lbtrack-v2";
+const VERSION = "lbtrack-v3";
 const SHELL = [
   "./", "index.html", "app.js", "layout.js", "firebase-config.js", "styles.css", "manifest.json",
   "lbco-logo.jpg", "icon-192.png", "icon-512.png",
@@ -38,7 +38,13 @@ self.addEventListener("fetch", (e) => {
       .catch(() => caches.match("index.html")));
     return;
   }
-  // Everything else: use the saved copy straight away, refresh it in the background.
+  // Our own files: newest version when online, saved copy when offline.
+  if (url.origin === location.origin) {
+    e.respondWith(fetch(req).then((res) => { if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); } return res; })
+      .catch(() => caches.match(req, { ignoreSearch: true })));
+    return;
+  }
+  // Fonts, icons, Firebase library: use the saved copy straight away, refresh it in the background.
   e.respondWith(caches.match(req).then((hit) => {
     const net = fetch(req).then((res) => { if (res && (res.ok || res.type === "opaque")) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); } return res; }).catch(() => hit);
     return hit || net;

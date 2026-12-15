@@ -48,10 +48,24 @@ let listUnsubs = [];
 function watchLists() {
   listUnsubs.forEach((u) => u()); listUnsubs = [];
   for (const key of Object.keys(LISTS)) {
-    listUnsubs.push(onSnapshot(doc(db, "lists", key), (s) => { LISTS[key] = s.exists() ? s.data() : {}; }, () => {}));
+    listUnsubs.push(onSnapshot(doc(db, "lists", key), (s) => { LISTS[key] = s.exists() ? s.data() : {}; refreshLists(key); }, () => {}));
   }
 }
 const listFor = (formKey, idx) => (LISTS[formKey] && LISTS[formKey]["l" + idx]) || [];
+// When the lists arrive (or change) while a form is open, fill its dropdowns in place, keeping what's already picked.
+function refreshLists(formKey) {
+  if (view !== "form" || !cur || cur.d.form !== formKey) return;
+  document.querySelectorAll("select[data-olist]").forEach((sel) => {
+    const list = listFor(formKey, sel.dataset.olist); const keep = sel.value;
+    sel.innerHTML = `<option value="">Select…</option>` + list.map((o) => `<option>${esc(o)}</option>`).join("");
+    if (keep && !list.map(String).includes(keep)) sel.append(el(`<option>${esc(keep)}</option>`));
+    sel.value = keep;
+  });
+  document.querySelectorAll(`datalist[id^="dl-${formKey}-"]`).forEach((dl) => {
+    dl.innerHTML = listFor(formKey, dl.id.split("-").pop()).map((o) => `<option value="${esc(o)}">`).join("");
+  });
+  if (LISTS[formKey] && Object.keys(LISTS[formKey]).length) document.querySelectorAll(".notice.lists").forEach((n) => n.remove());
+}
 
 // ---------- auth screens ----------
 let authMode = "signin";
@@ -371,12 +385,12 @@ function inputFor(q, formKey, readOnly) {
     case "datetime": { const i = el(`<input type="date" ${ro} value="${esc(v || "")}">`); i.onchange = () => changed(q.id, i.value); return i; }
     case "autocomp": {
       const lid = `dl-${formKey}-${q.list}`;
-      if (!document.getElementById(lid)) document.body.append(el(`<datalist id="${lid}">${listFor(formKey, q.list).map((o) => `<option value="${esc(o)}">`).join("")}</datalist>`));
+      if (!document.getElementById(lid) || !document.getElementById(lid).options.length) { document.getElementById(lid)?.remove(); document.body.append(el(`<datalist id="${lid}">${listFor(formKey, q.list).map((o) => `<option value="${esc(o)}">`).join("")}</datalist>`)); }
       const i = el(`<input list="${lid}" autocomplete="off" ${ro}${ph} value="${esc(v ?? "")}">`); i.oninput = () => changed(q.id, i.value); return i;
     }
     case "dropdown": {
       const list = q.o || listFor(formKey, q.olist);
-      const i = el(`<select ${ro}><option value="">Select…</option>${opts(list)}</select>`);
+      const i = el(`<select ${ro}${q.o ? "" : ` data-olist="${q.olist}"`}><option value="">Select…</option>${opts(list)}</select>`);
       if (v && !list.map(String).includes(String(v))) i.append(el(`<option selected>${esc(v)}</option>`));
       i.onchange = () => changed(q.id, i.value); return i;
     }
@@ -451,7 +465,7 @@ function renderForm(id) {
   $app.append(bar, el(`<h1 class="formtitle">${esc(F.title)}</h1>`));
   if (F.sub) $app.append(el(`<p class="sub">${esc(F.sub)}</p>`));
   if (readOnly) $app.append(el(`<div class="notice">${d.status === "sent" ? "This form was sent " + fmtWhen(d.sentMs) + ". It can't be changed here." : "Waiting for signal to send. It can't be changed now."}</div>`));
-  if (!LISTS[d.form] || !Object.keys(LISTS[d.form]).length) $app.append(el(`<div class="notice">Dropdown lists haven't downloaded to this phone yet. Open LBTrack once with signal.</div>`));
+  if (!LISTS[d.form] || !Object.keys(LISTS[d.form]).length) $app.append(el(`<div class="notice lists">Loading dropdown lists… (needs signal the first time)</div>`));
 
   const form = el(`<div class="lbform"></div>`);
   let row = null, rowNum = null, section = form;

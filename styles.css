@@ -139,3 +139,9 @@ table.items tr.hd td { background:#fff4e0; font-weight:700; color:var(--lbco-blu
 table.items tr.subhd td { background:#f6f6f6; font-weight:600; color:#444; }
 .lbform input.pname, .lbform textarea.pitems { width:100%; box-sizing:border-box; }
 .lbform textarea.pitems { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.75rem; }
+.seg.my { margin-top:-4px; border-color:var(--lbco-orange); }
+.seg.my button { color:#b06d00; }
+.seg.my button + button { border-left-color:var(--lbco-orange); }
+.seg.my button.on { background:var(--lbco-orange); color:#fff; }
+.sentlink { display:block; text-align:center; font-size:.8rem; font-weight:600; color:var(--lbco-blue); padding:10px 0 16px; text-decoration:none; border-top:1px solid #ddd; margin-top:6px; }
+.sentlink:hover { text-decoration:underline; }

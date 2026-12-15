@@ -136,7 +136,7 @@ function watchDrafts() {
   draftsUnsub = onSnapshot(query(draftsCol(), orderBy("updatedMs", "desc"), limit(200)), { includeMetadataChanges: true }, (s) => {
     drafts = s.docs.map((d) => ({ id: d.id, ...d.data(), pending: d.metadata.hasPendingWrites }));
     draftsPending = s.metadata.hasPendingWrites;
-    if (view === "home") renderHome();
+    if (view === "home") renderHome(); else if (view === "all" && allFilter.form.startsWith("my-")) renderAllList();
     processQueue(); prunePhotos(); shareSent();
   }, (e) => console.warn(e));
 }
@@ -188,13 +188,8 @@ function renderHome() {
     p.append(el(`<h3 class="subhead">Drafts <span class="count">${mine.length || ""}</span></h3>`));
     if (!mine.length) p.append(el(`<p class="hint">No drafts. Anything you start is saved here automatically.</p>`));
     mine.forEach((d) => p.append(draftRow(d, true)));
-    p.append(el(`<h3 class="subhead">Sent <span class="count">${sent.length || ""}</span></h3>`));
-    if (!sent.length) p.append(el(`<p class="hint">Nothing sent yet.</p>`));
-    const shown = sent.slice(0, 10); shown.forEach((d) => p.append(draftRow(d, false)));
-    if (sent.length > shown.length) {
-      const more = el(`<button class="btn secondary small">Show all ${sent.length} sent</button>`);
-      more.onclick = () => { more.remove(); sent.slice(10).forEach((d) => p.append(draftRow(d, false))); }; p.append(more);
-    }
+    const sl = el(`<a class="sentlink" href="#all/my-${k}"><i class="fa-solid fa-folder-open"></i> My sent ${esc(F.title)}s${sent.length ? ` (${sent.length})` : ""} - in All Submitted</a>`);
+    sl.onclick = () => { allFilter.form = "my-" + k; }; p.append(sl);
     grid.append(p);
   }
   $app.append(grid);
@@ -655,6 +650,7 @@ function renderAll() {
   const p = el(`<section class="panel"><h2><i class="fa-solid fa-folder-open"></i> All Submitted Forms</h2>
     <p class="hint">Every Field Log and Force Account Ticket sent by any LBCO foreman. Tap PDF to open one.</p>
     <div class="seg"><button data-f="all">All</button>${Object.keys(FORMS).map((k) => `<button data-f="${k}">${esc(FORMS[k].title)}s</button>`).join("")}</div>
+    <div class="seg my">${Object.keys(FORMS).map((k) => `<button data-f="my-${k}"><i class="fa-solid fa-user"></i> My ${esc(FORMS[k].title)}s</button>`).join("")}</div>
     <input class="search" type="search" placeholder="Search site, date, foreman…" value="${esc(allFilter.q)}">
     <div class="alllist"></div></section>`);
   p.querySelectorAll(".seg button").forEach((b) => { b.classList.toggle("on", b.dataset.f === allFilter.form); b.onclick = () => { allFilter.form = b.dataset.f; p.querySelectorAll(".seg button").forEach((x) => x.classList.toggle("on", x === b)); renderAllList(); }; });
@@ -664,16 +660,19 @@ function renderAll() {
 function renderAllList() {
   const box = document.querySelector(".alllist"); if (!box) return; box.innerHTML = "";
   if (allErr) { box.append(el(`<p class="hint">Could not load submitted forms: ${esc(allErr)}</p>`)); return; }
-  if (!allSub) { box.append(el(`<p class="hint">Loading…</p>`)); return; }
+  const mineOnly = allFilter.form.startsWith("my-"), fk = allFilter.form.replace(/^my-/, "");
+  if (!allSub && !mineOnly) { box.append(el(`<p class="hint">Loading…</p>`)); return; }
+  // "My" tabs come from this foreman's own sent forms, so they work offline and show his photos.
+  const src = mineOnly ? drafts.filter((d) => d.status === "sent").map((d) => ({ ...d, byName: d.byName || auth.currentUser.displayName || "" })).sort((a, b) => (b.sentMs || 0) - (a.sentMs || 0)) : allSub;
   const q = allFilter.q.trim().toLowerCase();
-  const list = allSub.filter((d) => FORMS[d.form] && (allFilter.form === "all" || d.form === allFilter.form))
+  const list = src.filter((d) => FORMS[d.form] && (fk === "all" || d.form === fk))
     .filter((d) => !q || `${draftTitle(d)} ${d.byName || ""} ${FORMS[d.form].title}`.toLowerCase().includes(q));
-  if (!list.length) { box.append(el(`<p class="hint">${allSub.length ? "Nothing matches." : "No forms have been sent yet."}</p>`)); return; }
+  if (!list.length) { box.append(el(`<p class="hint">${q ? "Nothing matches." : mineOnly ? "You haven't sent any yet." : "No forms have been sent yet."}</p>`)); return; }
   let shown = 0;
   const add = (d) => {
     const row = el(`<div class="draft"><div class="dinfo"><span>${esc(draftTitle(d))}</span><small>${esc(FORMS[d.form].title)} · ${esc(d.byName || "")} · ${esc(fmtWhen(d.sentMs))}</small></div></div>`);
     const pdf = el(`<button class="btn small"><i class="fa-solid fa-file-pdf"></i> PDF</button>`); pdf.onclick = () => openPdf(d, pdf); row.append(pdf);
-    if (isAdmin()) {
+    if (isAdmin() && !mineOnly) {
       const del = el(`<button class="btn small danger" title="Remove from All Submitted"><i class="fa-solid fa-trash"></i></button>`);
       del.onclick = async () => { if (!confirm("Remove this form from All Submitted for everyone? It stays in Jotform and on the foreman's own list.")) return;
         for (let i = 0; i < (d.photoCount || 0); i++) deleteDoc(doc(db, "submitted", d.id, "photos", String(i))).catch(() => {});
@@ -874,7 +873,7 @@ function route() {
   const h = location.hash.slice(1);
   if (h.startsWith("d/")) renderForm(h.slice(2));
   else if (h === "admin") renderAdmin();
-  else if (h === "all") renderAll();
+  else if (h === "all" || h.startsWith("all/")) { if (h.startsWith("all/")) allFilter.form = h.slice(4); renderAll(); }
   else if (h === "items") renderItems();
   else if (h.startsWith("items/")) renderProject(h.slice(6));
   else if (h.startsWith("items-edit/")) renderProjectEdit(h.slice(11));

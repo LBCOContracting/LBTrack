@@ -123,7 +123,7 @@ function watchDrafts() {
     drafts = s.docs.map((d) => ({ id: d.id, ...d.data(), pending: d.metadata.hasPendingWrites }));
     draftsPending = s.metadata.hasPendingWrites;
     if (view === "home") renderHome();
-    processQueue();
+    processQueue(); prunePhotos();
   }, (e) => console.warn(e));
 }
 function saveDraft(d) {
@@ -150,36 +150,157 @@ function renderHome() {
   $app.append(top);
 
   const grid = el(`<div class="grid one"></div>`);
-  const newp = el(`<section class="panel"><h2>Start a new form</h2></section>`);
-  for (const k of Object.keys(FORMS)) {
-    const b = el(`<button class="btn"><i class="fa-solid fa-${FORMS[k].icon}"></i> New ${esc(FORMS[k].title)}</button>`);
-    b.onclick = () => newDraft(k); newp.append(b);
-  }
-  grid.append(newp);
-
-  const mine = drafts.filter((d) => d.status === "draft" || !d.status);
   const queued = drafts.filter((d) => ["queued", "sending", "error"].includes(d.status));
-  const sent = drafts.filter((d) => d.status === "sent").slice(0, 15);
-  grid.append(listPanel("My drafts", mine, "No drafts yet. Anything you start is saved here automatically.", true));
-  if (queued.length) grid.append(listPanel("Waiting to send", queued, "", false, "Sends automatically when you have signal."));
-  grid.append(listPanel("Sent", sent, "Nothing sent yet.", false));
+  if (queued.length) {
+    const w = el(`<section class="panel"><h2>Waiting to send <span class="count">${queued.length}</span></h2><p class="hint">Sends automatically when you have signal.</p></section>`);
+    queued.forEach((d) => w.append(draftRow(d, false))); grid.append(w);
+  }
+  // One section per form: Field Logs on their own, Force Account Tickets on their own.
+  for (const k of Object.keys(FORMS)) {
+    const F = FORMS[k];
+    const mine = drafts.filter((d) => d.form === k && (d.status === "draft" || !d.status));
+    const sent = drafts.filter((d) => d.form === k && d.status === "sent");
+    const p = el(`<section class="panel formpanel"><h2><i class="fa-solid fa-${F.icon}"></i> ${esc(F.title)}s</h2></section>`);
+    const b = el(`<button class="btn"><i class="fa-solid fa-plus"></i> New ${esc(F.title)}</button>`); b.onclick = () => newDraft(k); p.append(b);
+    p.append(el(`<h3 class="subhead">Drafts <span class="count">${mine.length || ""}</span></h3>`));
+    if (!mine.length) p.append(el(`<p class="hint">No drafts. Anything you start is saved here automatically.</p>`));
+    mine.forEach((d) => p.append(draftRow(d, true)));
+    p.append(el(`<h3 class="subhead">Sent <span class="count">${sent.length || ""}</span></h3>`));
+    if (!sent.length) p.append(el(`<p class="hint">Nothing sent yet.</p>`));
+    const shown = sent.slice(0, 10); shown.forEach((d) => p.append(draftRow(d, false)));
+    if (sent.length > shown.length) {
+      const more = el(`<button class="btn secondary small">Show all ${sent.length} sent</button>`);
+      more.onclick = () => { more.remove(); sent.slice(10).forEach((d) => p.append(draftRow(d, false))); }; p.append(more);
+    }
+    grid.append(p);
+  }
   $app.append(grid);
   if (draftsPending) $app.append(el(`<p class="hint center">Some changes are saved on this phone and will upload when you have signal.</p>`));
 }
-function listPanel(title, items, empty, canDelete, note = "") {
-  const p = el(`<section class="panel"><h2>${title} <span class="count">${items.length || ""}</span></h2></section>`);
-  if (note) p.append(el(`<p class="hint">${note}</p>`));
-  if (!items.length && empty) p.append(el(`<p class="hint">${empty}</p>`));
-  for (const d of items) {
-    const row = el(`<div class="draft"><div class="dinfo"><b>${esc(FORMS[d.form]?.title || d.form)}</b><span>${esc(draftTitle(d))}</span>
-      <small>${d.status === "sent" ? "Sent " + fmtWhen(d.sentMs) : d.status === "error" ? "Could not send - tap to retry" : "Updated " + fmtWhen(d.updatedMs)}${d.pending ? " · saved on phone" : ""}</small></div></div>`);
-    const open = el(`<button class="btn small">${d.status === "sent" ? "View" : "Open"}</button>`);
-    open.onclick = () => (location.hash = `#d/${d.id}`);
-    row.append(open);
-    if (canDelete) { const del = el(`<button class="btn small danger" title="Delete draft"><i class="fa-solid fa-trash"></i></button>`); del.onclick = () => { if (confirm("Delete this draft? This can't be undone.")) { deleteDoc(draftRef(d.id)); photosSet(d.id, []); } }; row.append(del); }
-    p.append(row);
+function draftRow(d, canDelete) {
+  const row = el(`<div class="draft"><div class="dinfo"><span>${esc(draftTitle(d))}</span>
+    <small>${d.status === "sent" ? "Sent " + fmtWhen(d.sentMs) : d.status === "error" ? "Could not send - will retry" : d.status === "queued" || d.status === "sending" ? (FORMS[d.form]?.title || "") + " · waiting for signal" : "Updated " + fmtWhen(d.updatedMs)}${d.pending ? " · saved on phone" : ""}</small></div></div>`);
+  if (d.status === "sent") {
+    const pdf = el(`<button class="btn small"><i class="fa-solid fa-file-pdf"></i> PDF</button>`);
+    pdf.onclick = () => openPdf(d, pdf); row.append(pdf);
+  } else {
+    const open = el(`<button class="btn small">Open</button>`); open.onclick = () => (location.hash = `#d/${d.id}`); row.append(open);
   }
-  return p;
+  if (canDelete) { const del = el(`<button class="btn small danger" title="Delete draft"><i class="fa-solid fa-trash"></i></button>`); del.onclick = () => { if (confirm("Delete this draft? This can't be undone.")) { deleteDoc(draftRef(d.id)); photosSet(d.id, []); } }; row.append(del); }
+  return row;
+}
+
+// ---------- PDF of a sent form ----------
+const loadScript = (src) => new Promise((res, rej) => { if (document.querySelector(`script[src="${src}"]`)) return res(); const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("Could not load " + src)); document.head.append(s); });
+async function loadPdfLibs() {
+  if (!(window.jspdf && window.jspdf.jsPDF)) await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+  if (!window.jspdf.jsPDF.API.autoTable) await loadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js");
+}
+const blobToDataURL = (blob) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(blob); });
+const imgSize = (src) => new Promise((res) => { const i = new Image(); i.onload = () => res([i.naturalWidth, i.naturalHeight]); i.onerror = () => res([1, 1]); i.src = src; });
+function fmtVal(q, v) {
+  if (v === undefined || v === null) return "";
+  if (q.type === "datetime" && v) { const [y, m, dd] = String(v).split("-"); return y && m && dd ? `${dd}/${m}/${y}` : String(v); }
+  if (q.type === "fullname") return [v.first, v.last].filter(Boolean).join(" ");
+  if (Array.isArray(v)) return v.filter(Boolean).join(", ");
+  return String(v).trim();
+}
+// Same grouping as the on-screen form: sections, rows of numbered items, single fields.
+function pdfSections(d) {
+  const F = FORMS[d.form]; const vis = new Set(d.visible || F.qs.map((q) => q.id)); const v = d.data || {};
+  const sections = []; let sec = { title: "General", items: [] }; sections.push(sec);
+  let row = null, rowNum = null;
+  for (const q of F.qs) {
+    if (q.type === "head") { sec = { title: q.l, items: [] }; sections.push(sec); row = null; rowNum = null; continue; }
+    if (!vis.has(q.id) || /not found/i.test(q.l) || q.type === "text") { continue; }
+    const m = q.l.match(/(\d+)\s*$/);
+    const rowable = !["textarea", "matrix", "signature", "fileupload", "checkbox", "radio", "text"].includes(q.type);
+    if (m && rowable && m[1] !== rowNum) { row = { type: "row", qs: [] }; rowNum = m[1]; sec.items.push(row); }
+    else if (!rowable) { row = null; rowNum = null; }
+    if (row && rowable) row.qs.push(q); else sec.items.push({ type: "q", q });
+  }
+  // merge consecutive rows with the same columns into tables; drop empty rows
+  for (const s of sections) {
+    const out = [];
+    for (const it of s.items) {
+      if (it.type === "row") {
+        const cells = it.qs.map((q) => fmtVal(q, v[q.id])); if (!cells.some(Boolean)) continue;
+        const cols = it.qs.map((q, i) => i === 0 ? q.l.replace(/\s*\d+\s*$/, "") : q.l.replace(/\s*\(not in list\)/i, ""));
+        const last = out[out.length - 1];
+        if (last && last.type === "table" && last.cols.join("|") === cols.join("|")) last.rows.push(cells);
+        else out.push({ type: "table", cols, rows: [cells] });
+      } else {
+        const q = it.q; const val = v[q.id];
+        if (q.type === "matrix") { const rows = (Array.isArray(val) ? val : []).filter((r) => (r || []).some(Boolean)).map((r) => q.cols.map((_, c) => (r || [])[c] || "")); if (rows.length) out.push({ type: "table", title: q.l, cols: q.cols, rows }); }
+        else if (q.type === "signature") { if (val) out.push({ type: "sig", label: q.l, src: val }); }
+        else if (q.type === "fileupload") { out.push({ type: "photos", label: q.l }); }
+        else { const t = fmtVal(q, val); if (t) { const lastKV = out[out.length - 1]; const kv = [q.l, t]; if (lastKV && lastKV.type === "kv") lastKV.rows.push(kv); else out.push({ type: "kv", rows: [kv] }); } }
+      }
+    }
+    s.items = out;
+  }
+  return sections.filter((s) => s.items.some((i) => i.type !== "photos"));
+}
+async function makePdf(d) {
+  await loadPdfLibs();
+  const { jsPDF } = window.jspdf; const doc = new jsPDF({ unit: "pt", format: "letter", compress: true });
+  const F = FORMS[d.form]; const W = doc.internal.pageSize.getWidth(); const Hp = doc.internal.pageSize.getHeight(); const M = 40;
+  const BLUE = [10, 90, 151], ORANGE = [243, 156, 17], GREY = [110, 110, 110];
+  try { const logo = await blobToDataURL(await (await fetch("lbco-logo.png")).blob()); doc.addImage(logo, "PNG", M, 28, 150, 53); } catch {}
+  doc.setFont("helvetica", "bold"); doc.setFontSize(20); doc.setTextColor(...BLUE); doc.text(F.title, W - M, 50, { align: "right" });
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9.5); doc.setTextColor(...GREY);
+  doc.text(`Sent ${new Date(d.sentMs || d.updatedMs).toLocaleString()}  ·  ${d.by || ""}`, W - M, 66, { align: "right" });
+  doc.text(draftTitle(d), W - M, 79, { align: "right" });
+  doc.setDrawColor(...ORANGE); doc.setLineWidth(2.5); doc.line(M, 92, W - M, 92);
+  let y = 106;
+  const need = (h) => { if (y + h > Hp - 50) { doc.addPage(); y = 50; } };
+  const photos = await photosGet(d.id).catch(() => []);
+  for (const s of pdfSections(d)) {
+    need(40);
+    doc.setFillColor(...BLUE); doc.rect(M, y, W - 2 * M, 18, "F");
+    doc.setFont("helvetica", "bold"); doc.setFontSize(10.5); doc.setTextColor(255, 255, 255); doc.text(s.title, M + 6, y + 12.5); y += 24;
+    for (const it of s.items) {
+      if (it.type === "kv") {
+        doc.autoTable({ startY: y, margin: { left: M, right: M }, theme: "plain", body: it.rows, styles: { fontSize: 9.5, cellPadding: 3, overflow: "linebreak" },
+          columnStyles: { 0: { cellWidth: 170, fontStyle: "bold", textColor: GREY } } });
+        y = doc.lastAutoTable.finalY + 6;
+      } else if (it.type === "table") {
+        if (it.title) { need(20); doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(...GREY); doc.text(it.title, M, y + 9); y += 14; }
+        doc.autoTable({ startY: y, margin: { left: M, right: M }, head: [it.cols], body: it.rows, theme: "grid",
+          headStyles: { fillColor: [241, 241, 241], textColor: [40, 40, 40], fontStyle: "bold", fontSize: 8.5 }, styles: { fontSize: 8.5, cellPadding: 3, lineColor: [210, 210, 210] } });
+        y = doc.lastAutoTable.finalY + 10;
+      } else if (it.type === "sig") {
+        need(90); doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(...GREY); doc.text(it.label, M, y + 9);
+        try { doc.addImage(it.src, "PNG", M, y + 14, 210, 70); } catch {}
+        doc.setDrawColor(180, 180, 180); doc.setLineWidth(0.7); doc.line(M, y + 86, M + 210, y + 86); y += 96;
+      } else if (it.type === "photos" && photos.length) {
+        need(30); doc.setFont("helvetica", "bold"); doc.setFontSize(9.5); doc.setTextColor(...GREY); doc.text(`${it.label} (${photos.length})`, M, y + 9); y += 16;
+        let x = M; const box = 160;
+        for (const ph of photos) {
+          const src = await blobToDataURL(ph.blob); const [iw, ih] = await imgSize(src); const sc = Math.min(box / iw, box / ih); const w = iw * sc, h = ih * sc;
+          if (x + w > W - M) { x = M; y += box + 8; } need(box + 8);
+          try { doc.addImage(src, "JPEG", x, y, w, h); } catch {} x += box + 8;
+        }
+        y += box + 12;
+      }
+    }
+    y += 4;
+  }
+  const n = doc.getNumberOfPages();
+  for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(150, 150, 150);
+    doc.text("LBCO Contracting Ltd. · LBTrack", M, Hp - 24); doc.text(`Page ${i} of ${n}`, W - M, Hp - 24, { align: "right" }); }
+  return doc;
+}
+async function openPdf(d, btn) {
+  const label = btn.innerHTML; btn.disabled = true; btn.textContent = "Making PDF…";
+  const win = window.open("", "_blank");
+  try {
+    const doc = await makePdf(d);
+    const name = `${FORMS[d.form].title} ${draftTitle(d)}`.replace(/[^\w\- .]+/g, " ").replace(/\s+/g, " ").trim() + ".pdf";
+    const url = URL.createObjectURL(doc.output("blob"));
+    if (win) win.location = url; else { const a = document.createElement("a"); a.href = url; a.download = name; a.click(); }
+  } catch (e) { if (win) win.close(); alert(navigator.onLine ? "Could not make the PDF: " + e.message : "The PDF tool needs signal the first time. Try again when you have signal."); }
+  finally { btn.disabled = false; btn.innerHTML = label; }
 }
 function newDraft(form) {
   const u = auth.currentUser; const id = newId(); const data = {};
@@ -444,13 +565,15 @@ async function sendOne(d0) {
     try {
       await fetch(`https://submit.jotform.com/submit/${F.formId}`, { method: "POST", body: buildFormData(d, photos), mode: "no-cors" });
       await setDoc(draftRef(d.id), { status: "sent", sentMs: Date.now(), updatedMs: Date.now() }, { merge: true });
-      await photosSet(d.id, []);
     } catch (e) {
       console.warn("send failed", e);
       await setDoc(draftRef(d.id), { status: "error", error: String(e.message || e), errorMs: Date.now() }, { merge: true }).catch(() => {});
       setTimeout(processQueue, 65 * 1000);
     }
   } finally { sending.delete(d0.id); }
+}
+function prunePhotos() { // photos of forms sent more than 60 days ago are removed from the phone
+  drafts.filter((d) => d.status === "sent" && d.sentMs && Date.now() - d.sentMs > 60 * 864e5).forEach((d) => photosSet(d.id, []));
 }
 function processQueue() {
   if (!navigator.onLine || !auth.currentUser) return;

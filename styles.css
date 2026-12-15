@@ -110,3 +110,10 @@ details textarea { width:100%; margin:8px 0; font-family:monospace; font-size:.8
   font-size: 0.835em; letter-spacing: -0.02em; line-height: 1; color: var(--lbco-orange); white-space: nowrap; }
 .hero::after { content:""; display:block; width: 64px; height: 4px; border-radius: 2px; margin: 12px auto 0; background: linear-gradient(90deg, var(--lbco-blue) 50%, var(--lbco-orange) 50%); }
 @media (min-width: 700px) { .wordmark { font-size: 96px; } }
+
+/* Per-form home panels */
+.formpanel h2 i { color: var(--lbco-orange); margin-right: 4px; }
+.formpanel > .btn { margin-bottom: 8px; }
+.formpanel .subhead { text-align:left; color: var(--lbco-blue); font-size: .85rem; margin: 14px 0 8px; border-bottom: 1px solid #ddd; padding-bottom: 4px; }
+.formpanel .btn.secondary.small { display:block; margin: 0 auto 12px; }
+.draft .btn.small i { margin-right: 3px; }

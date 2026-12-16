@@ -395,7 +395,17 @@ function inputFor(q, formKey, readOnly) {
   const opts = (list) => list.map((o) => `<option${String(o) === String(v ?? "") ? " selected" : ""}>${esc(o)}</option>`).join("");
   switch (q.type) {
     case "textarea": { const i = el(`<textarea ${ro}${ph}>${esc(v || "")}</textarea>`); i.oninput = () => changed(q.id, i.value); return i; }
-    case "number": { const i = el(`<input type="number" inputmode="decimal" step="any" ${ro}${ph} value="${esc(v ?? "")}">`); i.oninput = () => changed(q.id, i.value); return i; }
+    case "number": {
+      if (/temp/i.test(q.l)) { // phone number pads have no minus key, so temperatures get a +/- button
+        const w = el(`<div class="signed"><input type="text" inputmode="decimal" ${ro}${ph} value="${esc(v ?? "")}"><button type="button" class="btn secondary small" ${ro ? "disabled" : ""} aria-label="Make negative or positive">+/−</button></div>`);
+        const i = w.querySelector("input"), b = w.querySelector("button");
+        const clean = (t) => { t = t.replace(/[−–—]/g, "-").replace(/,/g, "."); const neg = t.trim().startsWith("-"); t = t.replace(/[^\d.]/g, ""); const k = t.indexOf("."); if (k >= 0) t = t.slice(0, k + 1) + t.slice(k + 1).replace(/\./g, ""); return (neg ? "-" : "") + t; };
+        i.oninput = () => { const c = clean(i.value); if (c !== i.value) i.value = c; changed(q.id, i.value); };
+        b.onclick = () => { i.value = i.value.startsWith("-") ? i.value.slice(1) : "-" + i.value; changed(q.id, i.value); i.focus(); };
+        return w;
+      }
+      const i = el(`<input type="number" inputmode="decimal" step="any" ${ro}${ph} value="${esc(v ?? "")}">`); i.oninput = () => changed(q.id, i.value); return i;
+    }
     case "email": { const i = el(`<input type="email" ${ro}${ph} value="${esc(v ?? "")}">`); i.oninput = () => changed(q.id, i.value); return i; }
     case "datetime": { const i = el(`<input type="date" ${ro} value="${esc(v || "")}">`); i.onchange = () => changed(q.id, i.value); return i; }
     case "autocomp": {
@@ -504,7 +514,7 @@ function renderForm(id) {
   $app.append(form);
 
   if (!readOnly) {
-    const actions = el(`<div class="formactions"><button class="btn secondary">Save draft</button><button class="btn">Send to office</button></div>`);
+    const actions = el(`<div class="formactions"><button class="btn secondary">Save draft</button><button class="btn">Submit</button></div>`);
     const [save, send] = actions.querySelectorAll("button");
     save.onclick = () => { flush(); location.hash = ""; };
     send.onclick = () => submitCurrent();
@@ -534,7 +544,7 @@ async function submitCurrent() {
     if (first && cur.els[first.id]) cur.els[first.id].scrollIntoView({ behavior: "smooth", block: "center" });
     return;
   }
-  if (!confirm(`Send this ${cur.F.title} to the office now?`)) return;
+  if (!confirm(`Submit this ${cur.F.title} now?`)) return;
   cur.d.visible = Object.keys(cur.vis).filter((k) => cur.vis[k]);
   cur.d.status = "queued"; cur.d.queuedMs = Date.now();
   saveDraft(cur.d);

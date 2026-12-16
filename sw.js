@@ -1,6 +1,6 @@
 // LBTrack offline support: keeps the app (pages, styles, logo, icons, fonts) on the phone
 // so it opens with no signal. Bump VERSION whenever files change so phones pick up the update.
-const VERSION = "lbtrack-v12";
+const VERSION = "lbtrack-v13";
 const SHELL = [
   "./", "index.html", "app.js", "layout.js", "firebase-config.js", "styles.css", "manifest.json",
   "lb-mark.png", "lbco-logo.png", "icon-192.png", "icon-512.png",

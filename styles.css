@@ -145,3 +145,6 @@ table.items tr.subhd td { background:#f6f6f6; font-weight:600; color:#444; }
 .seg.my button.on { background:var(--lbco-orange); color:#fff; }
 .sentlink { display:block; text-align:center; font-size:.8rem; font-weight:600; color:var(--lbco-blue); padding:10px 0 16px; text-decoration:none; border-top:1px solid #ddd; margin-top:6px; }
 .sentlink:hover { text-decoration:underline; }
+.signed { display:flex; gap:6px; align-items:stretch; }
+.signed input { flex:1; min-width:0; }
+.signed .btn { flex:0 0 auto; min-width:52px; font-weight:700; font-size:1rem; }
